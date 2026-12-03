@@ -1,0 +1,325 @@
+diff --git a/src/components/cronet/cronet_context.cc b/src/components/cronet/cronet_context.cc
+index 24ca8342..bd306521 100644
+--- a/src/components/cronet/cronet_context.cc
++++ b/src/components/cronet/cronet_context.cc
+@@ -5,6 +5,8 @@
+ #include "components/cronet/cronet_context.h"
+ 
+ #include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -65,6 +67,7 @@
+ #include "net/proxy_resolution/configured_proxy_resolution_service.h"
+ #include "net/proxy_resolution/proxy_config_service_fixed.h"
+ #include "net/proxy_resolution/proxy_resolution_service.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "net/third_party/quiche/src/quiche/quic/core/quic_versions.h"
+ #include "net/url_request/url_request_context.h"
+ #include "net/url_request/url_request_context_builder.h"
+@@ -374,8 +377,36 @@ CronetContext::NetworkTasks::BuildDefaultURLRequestContext(
+ 
+   // Use direct connection (no proxy). This avoids creating background
+   // resources from system proxy monitoring that can't be cleaned up.
+-  context_builder.set_proxy_resolution_service(
+-      net::ConfiguredProxyResolutionService::CreateDirect());
++  //
++  // env-frame：环境变量 ENVFRAME_CRONET_PROXY（例如 "http://192.168.65.1:9090"，格式同 ProxyRules）
++  // 有值时所有请求走这个固定代理，跟 Chrome 的 --proxy-server 一样：CONNECT 带域名、DNS 由代理解析。
++  // 在创建引擎之前设置；没设就照原本直连
++  const char* envframe_proxy = getenv("ENVFRAME_CRONET_PROXY");
++  if (envframe_proxy && *envframe_proxy) {
++    net::ProxyConfig proxy_config;
++    proxy_config.proxy_rules().ParseFromString(envframe_proxy);
++    // 解析不出代理（例如带了 user:pass@，Chromium 会默默丢掉）时直接中止，不要变成直连
++    const auto& rules = proxy_config.proxy_rules();
++    if (rules.empty() ||
++        (rules.type == net::ProxyConfig::ProxyRules::Type::PROXY_LIST &&
++         rules.single_proxies.IsEmpty())) {
++      fprintf(stderr, "[cronet] ENVFRAME_CRONET_PROXY 解析不出代理：%s\n",
++              envframe_proxy);
++      abort();
++    }
++    auto proxy_service =
++        net::ConfiguredProxyResolutionService::CreateWithoutProxyResolver(
++            std::make_unique<net::ProxyConfigServiceFixed>(
++                net::ProxyConfigWithAnnotation(
++                    proxy_config,
++                    net::DefineNetworkTrafficAnnotation("envframe_proxy", ""))),
++            nullptr, nullptr);
++    proxy_service->ForceReloadProxyConfig();
++    context_builder.set_proxy_resolution_service(std::move(proxy_service));
++  } else {
++    context_builder.set_proxy_resolution_service(
++        net::ConfiguredProxyResolutionService::CreateDirect());
++  }
+ 
+   if (context_config_->enable_network_quality_estimator) {
+     std::unique_ptr<net::NetworkQualityEstimatorParams> nqe_params =
+diff --git a/src/components/cronet/cronet_global_state_stubs.cc b/src/components/cronet/cronet_global_state_stubs.cc
+index 35a39ca1..c760cda0 100644
+--- a/src/components/cronet/cronet_global_state_stubs.cc
++++ b/src/components/cronet/cronet_global_state_stubs.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "components/cronet/cronet_global_state.h"
+ 
++#include <stdlib.h>
++
++#include <string>
+ #include <tuple>
+ 
+ #include "base/at_exit.h"
+@@ -39,8 +42,22 @@ scoped_refptr<base::SingleThreadTaskRunner> InitializeAndCreateTaskRunner() {
+ 
+   // Enable PartitionConnectionsByNetworkIsolationKey for -network-isolation-key
+   // header support in BidirectionalStream.
+-  base::FeatureList::InitInstance("PartitionConnectionsByNetworkIsolationKey",
+-                                  std::string());
++  //
++  // env-frame：环境变量 ENVFRAME_CRONET_ENABLE_FEATURES／ENVFRAME_CRONET_DISABLE_FEATURES（逗号分隔的
++  // 功能名称，同 Chrome 的 --enable-features／--disable-features）可以再开关其他功能，例如 EnableZstdV2
++  // （Accept-Encoding 带 zstd、能解 zstd 响应）。要在第一次创建引擎之前设置
++  std::string enable_features = "PartitionConnectionsByNetworkIsolationKey";
++  std::string disable_features;
++  if (const char* extra = getenv("ENVFRAME_CRONET_ENABLE_FEATURES");
++      extra && *extra) {
++    enable_features += ",";
++    enable_features += extra;
++  }
++  if (const char* extra = getenv("ENVFRAME_CRONET_DISABLE_FEATURES");
++      extra && *extra) {
++    disable_features = extra;
++  }
++  base::FeatureList::InitInstance(enable_features, disable_features);
+ 
+   // Note that in component builds this ThreadPoolInstance will be shared with
+   // the calling process, if it also depends on //base. In particular this means
+diff --git a/src/components/cronet/cronet_url_request.cc b/src/components/cronet/cronet_url_request.cc
+index af1a4e4d..b758e254 100644
+--- a/src/components/cronet/cronet_url_request.cc
++++ b/src/components/cronet/cronet_url_request.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "components/cronet/cronet_url_request.h"
+ 
++#include <cstdlib>
+ #include <limits>
++#include <string>
++#include <string_view>
+ #include <utility>
+ 
+ #include "base/byte_size.h"
+@@ -12,9 +15,11 @@
+ #include "base/location.h"
+ #include "base/logging.h"
+ #include "base/notreached.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
+ #include "components/cronet/cronet_context.h"
+ #include "components/cronet/metrics_util.h"
++#include "net/base/auth.h"
+ #include "net/base/idempotency.h"
+ #include "net/base/io_buffer.h"
+ #include "net/base/load_flags.h"
+@@ -228,6 +233,28 @@ void CronetURLRequest::NetworkTasks::OnReceivedRedirect(
+   *defer_redirect = true;
+ }
+ 
++void CronetURLRequest::NetworkTasks::OnAuthRequired(
++    net::URLRequest* request,
++    const net::AuthChallengeInfo& auth_info) {
++  DCHECK_CALLED_ON_VALID_THREAD(network_thread_checker_);
++  // env-frame：只响应代理的 407，跟 Chrome 收到 Proxy-Authenticate 后带账号密码重送一样（之后同一个代理的新连接
++  // 由 HttpAuthCache 直接带 Proxy-Authorization）。ENVFRAME_CRONET_PROXY_AUTH 是「账号:密码」（已解码）。
++  // 同一个请求只试一次，账号密码错就照原本取消；服务器的 401 照旧不处理
++  const char* auth = getenv("ENVFRAME_CRONET_PROXY_AUTH");
++  if (auth_info.is_proxy && auth && *auth && envframe_proxy_auth_attempts_ == 0) {
++    ++envframe_proxy_auth_attempts_;
++    std::string_view s(auth);
++    size_t colon = s.find(':');
++    std::string user(s.substr(0, colon));
++    std::string pass(colon == std::string_view::npos ? std::string_view()
++                                                      : s.substr(colon + 1));
++    request->SetAuth(net::AuthCredentials(base::UTF8ToUTF16(user),
++                                          base::UTF8ToUTF16(pass)));
++    return;
++  }
++  request->CancelAuth();
++}
++
+ void CronetURLRequest::NetworkTasks::OnCertificateRequested(
+     net::URLRequest* request,
+     net::SSLCertRequestInfo* cert_request_info) {
+diff --git a/src/components/cronet/cronet_url_request.h b/src/components/cronet/cronet_url_request.h
+index 1ed9ccd9..2f8c4a43 100644
+--- a/src/components/cronet/cronet_url_request.h
++++ b/src/components/cronet/cronet_url_request.h
+@@ -266,6 +266,9 @@ class CronetURLRequest {
+     void OnReceivedRedirect(net::URLRequest* request,
+                             const net::RedirectInfo& redirect_info,
+                             bool* defer_redirect) override;
++    // env-frame：代理回 407 时用 ENVFRAME_CRONET_PROXY_AUTH 的账号密码响应
++    void OnAuthRequired(net::URLRequest* request,
++                        const net::AuthChallengeInfo& auth_info) override;
+     void OnCertificateRequested(
+         net::URLRequest* request,
+         net::SSLCertRequestInfo* cert_request_info) override;
+@@ -297,6 +300,9 @@ class CronetURLRequest {
+     // Whether metrics have been reported.
+     bool metrics_reported_;
+ 
++    // env-frame：这个请求已经响应过几次代理认证（账号密码错时不要一直重送）
++    int envframe_proxy_auth_attempts_ = 0;
++
+     // Whether |traffic_stats_tag_| should be applied.
+     const bool traffic_stats_tag_set_;
+     // TrafficStats tag to apply to URLRequest.
+diff --git a/src/components/cronet/native/engine.cc b/src/components/cronet/native/engine.cc
+index dda57ecc..cce6d2e7 100644
+--- a/src/components/cronet/native/engine.cc
++++ b/src/components/cronet/native/engine.cc
+@@ -620,8 +620,10 @@ class CustomRootSystemTrustStore : public net::SystemTrustStore {
+ 
+   bssl::TrustStore* GetTrustStore() override { return trust_store_.get(); }
+ 
++  // env-frame：自定义根证书（本地中间人代理的 CA）当成用户自己安装的根证书，不当公开 CA，
++  // 跟真 Chrome 一样不套有效期上限等公开 CA 规则（原本会 ERR_CERT_VALIDITY_TOO_LONG）
+   bool IsKnownRoot(const bssl::ParsedCertificate* cert) const override {
+-    return trust_store_->Contains(cert);
++    return false;
+   }
+ 
+   bool IsKnownMtcAnchor(const bssl::MTCAnchor* anchor) const override {
+@@ -633,7 +635,7 @@ class CustomRootSystemTrustStore : public net::SystemTrustStore {
+ 
+   bool IsLocallyTrustedRoot(
+       const bssl::ParsedCertificate* trust_anchor) override {
+-    return false;
++    return trust_store_->Contains(trust_anchor);
+   }
+ 
+   int64_t chrome_root_store_version() const override { return 0; }
+diff --git a/src/components/cronet/native/url_request.cc b/src/components/cronet/native/url_request.cc
+index f8a259ea..2260b465 100644
+--- a/src/components/cronet/native/url_request.cc
++++ b/src/components/cronet/native/url_request.cc
+@@ -408,8 +408,7 @@ Cronet_RESULT Cronet_UrlRequestImpl::InitWithParams(
+   for (const auto& request_header : params->request_headers) {
+     if (request_header.name.empty())
+       return engine_->CheckResult(Cronet_RESULT_NULL_POINTER_HEADER_NAME);
+-    if (request_header.value.empty())
+-      return engine_->CheckResult(Cronet_RESULT_NULL_POINTER_HEADER_VALUE);
++    // env-frame：允许值是空字符串的请求头（页面 setRequestHeader 设成 ""，Chrome 照样送 `名称: `）
+     if (!request_->AddRequestHeader(request_header.name,
+                                     request_header.value)) {
+       return engine_->CheckResult(
+diff --git a/src/net/base/net_string_util_icu_alternatives_dummy.cc b/src/net/base/net_string_util_icu_alternatives_dummy.cc
+index 4f412a21..38d00360 100644
+--- a/src/net/base/net_string_util_icu_alternatives_dummy.cc
++++ b/src/net/base/net_string_util_icu_alternatives_dummy.cc
+@@ -4,25 +4,61 @@
+ 
+ #include <string_view>
+ 
++#include "base/strings/string_util.h"
+ #include "net/base/net_string_util.h"
+ 
+ namespace net {
+ 
+-const char* const kCharsetLatin1 = "";
++const char* const kCharsetLatin1 = "ISO-8859-1";
++
++namespace {
++
++// env-frame：没有 ICU 时至少支持 Latin-1（HTTP 认证的 realm 等用到，真 Chrome 有 ICU 照样能转）。
++// 原本一律回 false，Basic／Digest 的 challenge 带 realm 就解析失败，代理 407 变成 ERR_PROXY_AUTH_UNSUPPORTED
++bool IsLatin1(const char* charset) {
++  return charset && (*charset == '\0' ||
++                     base::EqualsCaseInsensitiveASCII(charset, "ISO-8859-1") ||
++                     base::EqualsCaseInsensitiveASCII(charset, "latin1"));
++}
++
++}  // namespace
+ 
+ bool ConvertToUtf8(std::string_view text, const char* charset,
+                    std::string* output) {
+-  return false;
++  if (!IsLatin1(charset)) {
++    return false;
++  }
++  // Latin-1 每个字节就是 U+0000～U+00FF
++  output->clear();
++  output->reserve(text.size() * 2);
++  for (unsigned char c : text) {
++    if (c < 0x80) {
++      output->push_back(static_cast<char>(c));
++    } else {
++      output->push_back(static_cast<char>(0xC0 | (c >> 6)));
++      output->push_back(static_cast<char>(0x80 | (c & 0x3F)));
++    }
++  }
++  return true;
+ }
+ 
+ bool ConvertToUtf8AndNormalize(std::string_view text, const char* charset,
+                                std::string* output) {
+-  return false;
++  // U+0000～U+00FF 都是预组字符、没有组合符号，转出来本来就是 NFC
++  return ConvertToUtf8(text, charset, output);
+ }
+ 
+ bool ConvertToUTF16(std::string_view text, const char* charset,
+                     std::u16string* output) {
+-  return false;
++  if (!IsLatin1(charset)) {
++    return false;
++  }
++  output->clear();
++  output->reserve(text.size());
++  for (unsigned char c : text) {
++    output->push_back(static_cast<char16_t>(c));
++  }
++  return true;
+ }
+ 
+ bool ConvertToUTF16WithSubstitutions(std::string_view text,
+diff --git a/src/net/url_request/url_request_http_job.cc b/src/net/url_request/url_request_http_job.cc
+index fce5645a..7d91647e 100644
+--- a/src/net/url_request/url_request_http_job.cc
++++ b/src/net/url_request/url_request_http_job.cc
+@@ -523,10 +523,18 @@ void URLRequestHttpJob::OnGotFirstPartySetMetadata(
+       NetLogEventType::COMPUTED_PRIVACY_MODE, "privacy_mode",
+       PrivacyModeToDebugString(request_info_.privacy_mode));
+ 
+-  // Strip Referer from request_info_.extra_headers to prevent, e.g., plugins
+-  // from overriding headers that are controlled using other means. Otherwise a
+-  // plugin could set a referrer although sending the referrer is inhibited.
+-  request_info_.extra_headers.RemoveHeader(HttpRequestHeaders::kReferer);
++  // env-frame：调用端（Cronet 的请求头）已经带了 Referer 时保留它的位置，值换成 URLRequest 整理过的 referrer
++  // （SetHeader 对已存在的名称是原地替换）。原本先 RemoveHeader 再加回去，Referer 会跑到最后面，
++  // 请求头顺序就跟 Chrome 的不一样。没带的照原本的做法
++  const bool keep_referer_position =
++      request_info_.extra_headers.HasHeader(HttpRequestHeaders::kReferer);
++  if (!keep_referer_position) {
++    // Strip Referer from request_info_.extra_headers to prevent, e.g., plugins
++    // from overriding headers that are controlled using other means. Otherwise
++    // a plugin could set a referrer although sending the referrer is
++    // inhibited.
++    request_info_.extra_headers.RemoveHeader(HttpRequestHeaders::kReferer);
++  }
+ 
+   // URLRequest::SetReferrer ensures that we do not send username and password
+   // fields in the referrer.
+@@ -538,6 +546,9 @@ void URLRequestHttpJob::OnGotFirstPartySetMetadata(
+     std::string referer_value = referrer.spec();
+     request_info_.extra_headers.SetHeader(HttpRequestHeaders::kReferer,
+                                           referer_value);
++  } else if (keep_referer_position) {
++    // env-frame：referrer 不合法（例如被 referrer policy 清掉）时，把调用端带的那个也拿掉（同原本不送）
++    request_info_.extra_headers.RemoveHeader(HttpRequestHeaders::kReferer);
+   }
+ 
+   request_info_.extra_headers.SetHeaderIfMissing(

@@ -12,3 +12,7 @@ CLAUDE.md
 !/include/dummy.go
 /cgo_*.go
 /lib_*_cgo.go
+
+# env-frame
+/libcronet.so
+/build.log
