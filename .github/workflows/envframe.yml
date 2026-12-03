@@ -106,7 +106,8 @@ jobs:
           path: dist/
 
   macos:
-    runs-on: macos-15
+    # macOS arm64 机器（macos-15）容量紧张，经常排不到；改用 Intel 机器，arm64 用交叉编译
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
