@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	cronet "github.com/sagernet/cronet-go"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	cronet "github.com/xhongu/cronet-go"
 
 	mDNS "github.com/miekg/dns"
 	"github.com/stretchr/testify/require"

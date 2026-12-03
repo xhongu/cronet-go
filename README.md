@@ -1,6 +1,6 @@
 # cronet-go
 
-[![Reference](https://pkg.go.dev/badge/github.com/sagernet/cronet-go.svg)](https://pkg.go.dev/github.com/sagernet/cronet-go)
+[![Reference](https://pkg.go.dev/badge/github.com/xhongu/cronet-go.svg)](https://pkg.go.dev/github.com/xhongu/cronet-go)
 
 Go bindings for [naiveproxy](https://github.com/klzgrad/naiveproxy).
 
@@ -49,7 +49,7 @@ Go bindings for [naiveproxy](https://github.com/klzgrad/naiveproxy).
 ## Linux Build instructions
 
 ```bash
-git clone --recursive --depth=1 https://github.com/sagernet/cronet-go.git
+git clone --recursive --depth=1 https://github.com/xhongu/cronet-go.git
 cd cronet-go
 go run ./cmd/build-naive --target=linux/amd64 download-toolchain
 #go run ./cmd/build-naive --target=linux/amd64 --libc=musl download-toolchain
@@ -78,7 +78,7 @@ For Windows or pure Go builds (no CGO), you need to distribute the dynamic libra
 
 ### Download Library
 
-Download `libcronet.dll` (Windows) or `libcronet.so` (Linux) from [GitHub Releases](https://github.com/sagernet/cronet-go/releases).
+Download `libcronet.dll` (Windows) or `libcronet.so` (Linux) from [GitHub Releases](https://github.com/xhongu/cronet-go/releases).
 
 ### Build with purego
 
@@ -99,11 +99,11 @@ Place the library file in the same directory as your executable:
 ### For Downstream Developers
 
 The `go` branch holds the libraries. The same commit supplies the
-`github.com/sagernet/cronet-go/lib/*` modules. Pin this commit. Read the library file from it:
+`github.com/xhongu/cronet-go/lib/*` modules. Pin this commit. Read the library file from it:
 
 ```bash
 git init cronet-go-lib
-git -C cronet-go-lib remote add origin https://github.com/sagernet/cronet-go.git
+git -C cronet-go-lib remote add origin https://github.com/xhongu/cronet-go.git
 git -C cronet-go-lib sparse-checkout set --no-cone /lib/windows_amd64/libcronet.dll
 git -C cronet-go-lib fetch --depth=1 --filter=blob:none origin "$CRONET_GO_VERSION"
 git -C cronet-go-lib checkout FETCH_HEAD

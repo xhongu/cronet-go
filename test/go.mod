@@ -1,12 +1,12 @@
-module github.com/sagernet/cronet-go/test
+module github.com/xhongu/cronet-go/test
 
 go 1.24.0
 
 require (
 	github.com/miekg/dns v1.1.72
-	github.com/sagernet/cronet-go v0.0.0
 	github.com/sagernet/sing v0.8.9
 	github.com/stretchr/testify v1.11.1
+	github.com/xhongu/cronet-go v0.0.0
 	go.uber.org/goleak v1.3.0
 	golang.org/x/crypto v0.46.0
 )
@@ -26,4 +26,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/sagernet/cronet-go => ../
+replace github.com/xhongu/cronet-go => ../

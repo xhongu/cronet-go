@@ -8,8 +8,8 @@ import (
 	"os"
 	"testing"
 
-	cronet "github.com/sagernet/cronet-go"
 	M "github.com/sagernet/sing/common/metadata"
+	cronet "github.com/xhongu/cronet-go"
 
 	"github.com/stretchr/testify/require"
 )

@@ -8,5 +8,5 @@ package cronet
 
 import (
 	// Prevent go tooling from stripping out the c source files.
-	_ "github.com/sagernet/cronet-go/include"
+	_ "github.com/xhongu/cronet-go/include"
 )

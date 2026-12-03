@@ -5,7 +5,7 @@ package cronet
 import (
 	"unsafe"
 
-	"github.com/sagernet/cronet-go/internal/cronet"
+	"github.com/xhongu/cronet-go/internal/cronet"
 )
 
 func NewBuffer() Buffer {

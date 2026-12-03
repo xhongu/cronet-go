@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode"
 
-	cronet "github.com/sagernet/cronet-go"
+	cronet "github.com/xhongu/cronet-go"
 
 	"github.com/stretchr/testify/require"
 )
