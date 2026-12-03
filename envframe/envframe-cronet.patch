@@ -1,5 +1,19 @@
+diff --git a/src/components/cronet/BUILD.gn b/src/components/cronet/BUILD.gn
+index ca2e640..e158bce 100644
+--- a/src/components/cronet/BUILD.gn
++++ b/src/components/cronet/BUILD.gn
+@@ -129,7 +129,8 @@ if (false) {
+   # On Windows, Go's CGO cannot link MSVC-compiled static libraries,
+   # so we provide a DLL for runtime loading via purego + memmod.
+   # On Linux, shared library is provided for purego mode and release distribution.
+-  if (is_win || is_linux) {
++  # env-frame：macOS 也编动态库（purego 加载 libcronet.dylib）
++  if (is_win || is_linux || is_mac) {
+     shared_library("cronet") {
+       deps = [
+         "//base",
 diff --git a/src/components/cronet/cronet_context.cc b/src/components/cronet/cronet_context.cc
-index 24ca8342..bd306521 100644
+index 24ca834..11ae4bf 100644
 --- a/src/components/cronet/cronet_context.cc
 +++ b/src/components/cronet/cronet_context.cc
 @@ -5,6 +5,8 @@
@@ -11,7 +25,15 @@ index 24ca8342..bd306521 100644
  #include <stddef.h>
  #include <stdint.h>
  
-@@ -65,6 +67,7 @@
+@@ -16,6 +18,7 @@
+ #include <vector>
+ 
+ #include "base/base64.h"
++#include "base/environment.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_file.h"
+@@ -65,6 +68,7 @@
  #include "net/proxy_resolution/configured_proxy_resolution_service.h"
  #include "net/proxy_resolution/proxy_config_service_fixed.h"
  #include "net/proxy_resolution/proxy_resolution_service.h"
@@ -19,7 +41,7 @@ index 24ca8342..bd306521 100644
  #include "net/third_party/quiche/src/quiche/quic/core/quic_versions.h"
  #include "net/url_request/url_request_context.h"
  #include "net/url_request/url_request_context_builder.h"
-@@ -374,8 +377,36 @@ CronetContext::NetworkTasks::BuildDefaultURLRequestContext(
+@@ -374,8 +378,38 @@ CronetContext::NetworkTasks::BuildDefaultURLRequestContext(
  
    // Use direct connection (no proxy). This avoids creating background
    // resources from system proxy monitoring that can't be cleaned up.
@@ -28,9 +50,11 @@ index 24ca8342..bd306521 100644
 +  //
 +  // env-frame：环境变量 ENVFRAME_CRONET_PROXY（例如 "http://192.168.65.1:9090"，格式同 ProxyRules）
 +  // 有值时所有请求走这个固定代理，跟 Chrome 的 --proxy-server 一样：CONNECT 带域名、DNS 由代理解析。
-+  // 在创建引擎之前设置；没设就照原本直连
-+  const char* envframe_proxy = getenv("ENVFRAME_CRONET_PROXY");
-+  if (envframe_proxy && *envframe_proxy) {
++  // 在创建引擎之前设置；没设就照原本直连。用 base::Environment 读（Windows 上 DLL 自带的 CRT
++  // 有自己的环境变量副本，getenv 看不到宿主之后设置的值）
++  const std::string envframe_proxy =
++      base::Environment::Create()->GetVar("ENVFRAME_CRONET_PROXY").value_or("");
++  if (!envframe_proxy.empty()) {
 +    net::ProxyConfig proxy_config;
 +    proxy_config.proxy_rules().ParseFromString(envframe_proxy);
 +    // 解析不出代理（例如带了 user:pass@，Chromium 会默默丢掉）时直接中止，不要变成直连
@@ -39,7 +63,7 @@ index 24ca8342..bd306521 100644
 +        (rules.type == net::ProxyConfig::ProxyRules::Type::PROXY_LIST &&
 +         rules.single_proxies.IsEmpty())) {
 +      fprintf(stderr, "[cronet] ENVFRAME_CRONET_PROXY 解析不出代理：%s\n",
-+              envframe_proxy);
++              envframe_proxy.c_str());
 +      abort();
 +    }
 +    auto proxy_service =
@@ -59,20 +83,27 @@ index 24ca8342..bd306521 100644
    if (context_config_->enable_network_quality_estimator) {
      std::unique_ptr<net::NetworkQualityEstimatorParams> nqe_params =
 diff --git a/src/components/cronet/cronet_global_state_stubs.cc b/src/components/cronet/cronet_global_state_stubs.cc
-index 35a39ca1..c760cda0 100644
+index 35a39ca..45986a7 100644
 --- a/src/components/cronet/cronet_global_state_stubs.cc
 +++ b/src/components/cronet/cronet_global_state_stubs.cc
-@@ -4,6 +4,9 @@
+@@ -4,10 +4,16 @@
  
  #include "components/cronet/cronet_global_state.h"
  
 +#include <stdlib.h>
 +
++#include <memory>
++#include <optional>
 +#include <string>
  #include <tuple>
  
  #include "base/at_exit.h"
-@@ -39,8 +42,22 @@ scoped_refptr<base::SingleThreadTaskRunner> InitializeAndCreateTaskRunner() {
+ #include "base/command_line.h"
++#include "base/environment.h"
+ #include "base/feature_list.h"
+ #include "base/notimplemented.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -39,8 +45,25 @@ scoped_refptr<base::SingleThreadTaskRunner> InitializeAndCreateTaskRunner() {
  
    // Enable PartitionConnectionsByNetworkIsolationKey for -network-isolation-key
    // header support in BidirectionalStream.
@@ -84,24 +115,27 @@ index 35a39ca1..c760cda0 100644
 +  // （Accept-Encoding 带 zstd、能解 zstd 响应）。要在第一次创建引擎之前设置
 +  std::string enable_features = "PartitionConnectionsByNetworkIsolationKey";
 +  std::string disable_features;
-+  if (const char* extra = getenv("ENVFRAME_CRONET_ENABLE_FEATURES");
-+      extra && *extra) {
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  if (std::optional<std::string> extra =
++          env->GetVar("ENVFRAME_CRONET_ENABLE_FEATURES");
++      extra && !extra->empty()) {
 +    enable_features += ",";
-+    enable_features += extra;
++    enable_features += *extra;
 +  }
-+  if (const char* extra = getenv("ENVFRAME_CRONET_DISABLE_FEATURES");
-+      extra && *extra) {
-+    disable_features = extra;
++  if (std::optional<std::string> extra =
++          env->GetVar("ENVFRAME_CRONET_DISABLE_FEATURES");
++      extra && !extra->empty()) {
++    disable_features = *extra;
 +  }
 +  base::FeatureList::InitInstance(enable_features, disable_features);
  
    // Note that in component builds this ThreadPoolInstance will be shared with
    // the calling process, if it also depends on //base. In particular this means
 diff --git a/src/components/cronet/cronet_url_request.cc b/src/components/cronet/cronet_url_request.cc
-index af1a4e4d..b758e254 100644
+index af1a4e4..fba342d 100644
 --- a/src/components/cronet/cronet_url_request.cc
 +++ b/src/components/cronet/cronet_url_request.cc
-@@ -4,7 +4,10 @@
+@@ -4,17 +4,23 @@
  
  #include "components/cronet/cronet_url_request.h"
  
@@ -112,7 +146,8 @@ index af1a4e4d..b758e254 100644
  #include <utility>
  
  #include "base/byte_size.h"
-@@ -12,9 +15,11 @@
++#include "base/environment.h"
+ #include "base/functional/bind.h"
  #include "base/location.h"
  #include "base/logging.h"
  #include "base/notreached.h"
@@ -124,7 +159,7 @@ index af1a4e4d..b758e254 100644
  #include "net/base/idempotency.h"
  #include "net/base/io_buffer.h"
  #include "net/base/load_flags.h"
-@@ -228,6 +233,28 @@ void CronetURLRequest::NetworkTasks::OnReceivedRedirect(
+@@ -228,6 +234,31 @@ void CronetURLRequest::NetworkTasks::OnReceivedRedirect(
    *defer_redirect = true;
  }
  
@@ -135,8 +170,11 @@ index af1a4e4d..b758e254 100644
 +  // env-frame：只响应代理的 407，跟 Chrome 收到 Proxy-Authenticate 后带账号密码重送一样（之后同一个代理的新连接
 +  // 由 HttpAuthCache 直接带 Proxy-Authorization）。ENVFRAME_CRONET_PROXY_AUTH 是「账号:密码」（已解码）。
 +  // 同一个请求只试一次，账号密码错就照原本取消；服务器的 401 照旧不处理
-+  const char* auth = getenv("ENVFRAME_CRONET_PROXY_AUTH");
-+  if (auth_info.is_proxy && auth && *auth && envframe_proxy_auth_attempts_ == 0) {
++  const std::string auth = base::Environment::Create()
++                               ->GetVar("ENVFRAME_CRONET_PROXY_AUTH")
++                               .value_or("");
++  if (auth_info.is_proxy && !auth.empty() &&
++      envframe_proxy_auth_attempts_ == 0) {
 +    ++envframe_proxy_auth_attempts_;
 +    std::string_view s(auth);
 +    size_t colon = s.find(':');
@@ -154,7 +192,7 @@ index af1a4e4d..b758e254 100644
      net::URLRequest* request,
      net::SSLCertRequestInfo* cert_request_info) {
 diff --git a/src/components/cronet/cronet_url_request.h b/src/components/cronet/cronet_url_request.h
-index 1ed9ccd9..2f8c4a43 100644
+index 1ed9ccd..ab80a41 100644
 --- a/src/components/cronet/cronet_url_request.h
 +++ b/src/components/cronet/cronet_url_request.h
 @@ -266,6 +266,9 @@ class CronetURLRequest {
@@ -178,7 +216,7 @@ index 1ed9ccd9..2f8c4a43 100644
      const bool traffic_stats_tag_set_;
      // TrafficStats tag to apply to URLRequest.
 diff --git a/src/components/cronet/native/engine.cc b/src/components/cronet/native/engine.cc
-index dda57ecc..cce6d2e7 100644
+index dda57ec..09b58b2 100644
 --- a/src/components/cronet/native/engine.cc
 +++ b/src/components/cronet/native/engine.cc
 @@ -620,8 +620,10 @@ class CustomRootSystemTrustStore : public net::SystemTrustStore {
@@ -203,7 +241,7 @@ index dda57ecc..cce6d2e7 100644
  
    int64_t chrome_root_store_version() const override { return 0; }
 diff --git a/src/components/cronet/native/url_request.cc b/src/components/cronet/native/url_request.cc
-index f8a259ea..2260b465 100644
+index f8a259e..f57ddf6 100644
 --- a/src/components/cronet/native/url_request.cc
 +++ b/src/components/cronet/native/url_request.cc
 @@ -408,8 +408,7 @@ Cronet_RESULT Cronet_UrlRequestImpl::InitWithParams(
@@ -217,7 +255,7 @@ index f8a259ea..2260b465 100644
                                      request_header.value)) {
        return engine_->CheckResult(
 diff --git a/src/net/base/net_string_util_icu_alternatives_dummy.cc b/src/net/base/net_string_util_icu_alternatives_dummy.cc
-index 4f412a21..38d00360 100644
+index 4f412a2..fdc38aa 100644
 --- a/src/net/base/net_string_util_icu_alternatives_dummy.cc
 +++ b/src/net/base/net_string_util_icu_alternatives_dummy.cc
 @@ -4,25 +4,61 @@
@@ -287,7 +325,7 @@ index 4f412a21..38d00360 100644
  
  bool ConvertToUTF16WithSubstitutions(std::string_view text,
 diff --git a/src/net/url_request/url_request_http_job.cc b/src/net/url_request/url_request_http_job.cc
-index fce5645a..7d91647e 100644
+index fce5645..ee5a490 100644
 --- a/src/net/url_request/url_request_http_job.cc
 +++ b/src/net/url_request/url_request_http_job.cc
 @@ -523,10 +523,18 @@ void URLRequestHttpJob::OnGotFirstPartySetMetadata(
